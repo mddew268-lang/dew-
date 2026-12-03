@@ -1,7 +1,8 @@
 const {
   default: makeWASocket,
   useMultiFileAuthState,
-  DisconnectReason
+  DisconnectReason,
+  Browsers
 } = require("@whiskeysockets/baileys");
 
 const P = require("pino");
@@ -12,8 +13,13 @@ const rl = readline.createInterface({
   output: process.stdout
 });
 
-const question = (text) =>
-  new Promise(resolve => rl.question(text, resolve));
+const ask = (q) =>
+  new Promise(resolve => rl.question(q, resolve));
+
+let phoneNumber = "";
+
+const delay = ms =>
+  new Promise(resolve => setTimeout(resolve, ms));
 
 async function startBot() {
   const { state, saveCreds } =
@@ -22,61 +28,96 @@ async function startBot() {
   const sock = makeWASocket({
     auth: state,
     logger: P({ level: "silent" }),
+    browser: Browsers.macOS("Chrome"),
     printQRInTerminal: false
   });
 
   sock.ev.on("creds.update", saveCreds);
 
-  if (!state.creds.registered) {
-    const number = await question(
-      "Enter WhatsApp number with country code: "
-    );
+  let pairingRequested = false;
 
-    const code = await sock.requestPairingCode(
-      number.replace(/[^0-9]/g, "")
-    );
+  sock.ev.on("connection.update", async (update) => {
+    const { connection, lastDisconnect, qr } = update;
 
-    console.log("\nDEW XMD PAIRING CODE:", code);
-    console.log("Enter this code in WhatsApp Linked Devices.");
+    if (
+      connection === "connecting" &&
+      !state.creds.registered &&
+      !pairingRequested
+    ) {
+      pairingRequested = true;
 
-    rl.close();
-  }
+      try {
+        await delay(2000);
 
-  sock.ev.on("connection.update", ({ connection }) => {
+        const code = await sock.requestPairingCode(
+          phoneNumber
+        );
+
+        console.log("\n======================");
+        console.log("DEW XMD PAIRING CODE");
+        console.log(code);
+        console.log("======================\n");
+
+      } catch (err) {
+        console.log("Pairing Error:", err.message);
+      }
+    }
+
     if (connection === "open") {
       console.log("DEW XMD CONNECTED SUCCESSFULLY!");
     }
 
     if (connection === "close") {
-      console.log("Connection closed.");
+      const status =
+        lastDisconnect?.error?.output?.statusCode;
+
+      console.log("Connection Closed:", status);
+
+      if (status === DisconnectReason.loggedOut) {
+        console.log("Session logged out. Please pair again.");
+      } else {
+        console.log("Restarting connection...");
+        setTimeout(startBot, 3000);
+      }
     }
   });
 
   sock.ev.on("messages.upsert", async ({ messages }) => {
-    const msg = messages[0];
+    for (const msg of messages) {
+      if (!msg.message || msg.key.fromMe) continue;
 
-    if (!msg.message || msg.key.fromMe) return;
+      const text =
+        msg.message.conversation ||
+        msg.message.extendedTextMessage?.text || "";
 
-    const text = msg.message.conversation ||
-      msg.message.extendedTextMessage?.text || "";
+      if (text.toLowerCase() === "!ping") {
+        await sock.sendMessage(msg.key.remoteJid, {
+          text: "DEW XMD ONLINE! 🚀"
+        });
+      }
 
-    if (text.toLowerCase() === "!ping") {
-      await sock.sendMessage(msg.key.remoteJid, {
-        text: "DEW XMD is Online! 🚀"
-      });
-    }
+      if (text.toLowerCase() === "!menu") {
+        await sock.sendMessage(msg.key.remoteJid, {
+          text: `🤖 DEW XMD MENU
 
-    if (text.toLowerCase() === "!menu") {
-      await sock.sendMessage(msg.key.remoteJid, {
-        text: `🤖 DEW XMD MENU
-
-1. !ping - Bot Status
-2. !menu - Bot Menu
+!ping - Bot Status
+!menu - Bot Menu
 
 More features coming soon!`
-      });
+        });
+      }
     }
   });
 }
 
-startBot().catch(console.error);
+async function main() {
+  phoneNumber = (await ask(
+    "Enter WhatsApp number with country code: "
+  )).replace(/[^0-9]/g, "");
+
+  rl.close();
+
+  await startBot();
+}
+
+main().catch(console.error);
