@@ -1,26 +1,82 @@
-console.log(`
-╔══════════════════════════╗
-║       DEW XMD BOT        ║
-║      Version 1.0.0       ║
-║       Bot Started        ║
-╚══════════════════════════╝
-`);
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason
+} = require("@whiskeysockets/baileys");
 
-const readline = require('readline');
+const P = require("pino");
+const readline = require("readline");
 
 const rl = readline.createInterface({
   input: process.stdin,
   output: process.stdout
 });
 
-console.log('DEW XMD is ready!');
-console.log('Type exit to stop the bot.');
+const question = (text) =>
+  new Promise(resolve => rl.question(text, resolve));
 
-rl.on('line', (input) => {
-  if (input.toLowerCase() === 'exit') {
-    console.log('DEW XMD stopped.');
-    process.exit(0);
+async function startBot() {
+  const { state, saveCreds } =
+    await useMultiFileAuthState("session");
+
+  const sock = makeWASocket({
+    auth: state,
+    logger: P({ level: "silent" }),
+    printQRInTerminal: false
+  });
+
+  sock.ev.on("creds.update", saveCreds);
+
+  if (!state.creds.registered) {
+    const number = await question(
+      "Enter WhatsApp number with country code: "
+    );
+
+    const code = await sock.requestPairingCode(
+      number.replace(/[^0-9]/g, "")
+    );
+
+    console.log("\nDEW XMD PAIRING CODE:", code);
+    console.log("Enter this code in WhatsApp Linked Devices.");
+
+    rl.close();
   }
 
-  console.log('DEW XMD:', input);
-});
+  sock.ev.on("connection.update", ({ connection }) => {
+    if (connection === "open") {
+      console.log("DEW XMD CONNECTED SUCCESSFULLY!");
+    }
+
+    if (connection === "close") {
+      console.log("Connection closed.");
+    }
+  });
+
+  sock.ev.on("messages.upsert", async ({ messages }) => {
+    const msg = messages[0];
+
+    if (!msg.message || msg.key.fromMe) return;
+
+    const text = msg.message.conversation ||
+      msg.message.extendedTextMessage?.text || "";
+
+    if (text.toLowerCase() === "!ping") {
+      await sock.sendMessage(msg.key.remoteJid, {
+        text: "DEW XMD is Online! 🚀"
+      });
+    }
+
+    if (text.toLowerCase() === "!menu") {
+      await sock.sendMessage(msg.key.remoteJid, {
+        text: `🤖 DEW XMD MENU
+
+1. !ping - Bot Status
+2. !menu - Bot Menu
+
+More features coming soon!`
+      });
+    }
+  });
+}
+
+startBot().catch(console.error);
